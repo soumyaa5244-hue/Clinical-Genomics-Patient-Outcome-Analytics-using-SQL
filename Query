@@ -1,0 +1,374 @@
+-- Clinical Genomics & Patient Outcome Analytics
+
+CREATE DATABASE IF NOT EXISTS mycompany_genomics_portfolio;
+USE mycompany_genomics_portfolio;
+
+-- Drop in dependency order so the script can be rerun.
+SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS sample_expression;
+DROP TABLE IF EXISTS patient_variant;
+DROP TABLE IF EXISTS variants;
+DROP TABLE IF EXISTS genes;
+DROP TABLE IF EXISTS prescriptions;
+DROP TABLE IF EXISTS medications;
+DROP TABLE IF EXISTS encounter_diagnoses;
+DROP TABLE IF EXISTS diagnoses;
+DROP TABLE IF EXISTS encounters;
+DROP TABLE IF EXISTS providers;
+DROP TABLE IF EXISTS samples;
+DROP TABLE IF EXISTS patients;
+SET FOREIGN_KEY_CHECKS = 1;
+
+CREATE TABLE patients (
+    patient_id INT AUTO_INCREMENT PRIMARY KEY,
+    synthetic_code VARCHAR(20) NOT NULL UNIQUE,
+    sex_at_birth VARCHAR(20),
+    birth_date DATE NOT NULL,
+    enrollment_date DATE NOT NULL,
+    INDEX idx_patient_birth_date (birth_date)
+) ENGINE=InnoDB;
+
+CREATE TABLE providers (
+    provider_id INT AUTO_INCREMENT PRIMARY KEY,
+    provider_code VARCHAR(20) NOT NULL UNIQUE,
+    specialty VARCHAR(80) NOT NULL,
+    region VARCHAR(40) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE encounters (
+    encounter_id INT AUTO_INCREMENT PRIMARY KEY,
+    patient_id INT NOT NULL,
+    provider_id INT NOT NULL,
+    encounter_date DATE NOT NULL,
+    encounter_type VARCHAR(30) NOT NULL,
+    outcome_status VARCHAR(30),
+    follow_up_date DATE,
+    CONSTRAINT fk_enc_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id),
+    CONSTRAINT fk_enc_provider FOREIGN KEY (provider_id) REFERENCES providers(provider_id),
+    CONSTRAINT chk_followup CHECK (follow_up_date IS NULL OR follow_up_date >= encounter_date),
+    INDEX idx_enc_date (encounter_date),
+    INDEX idx_enc_patient_date (patient_id, encounter_date)
+) ENGINE=InnoDB;
+
+CREATE TABLE diagnoses (
+    diagnosis_id INT AUTO_INCREMENT PRIMARY KEY,
+    diagnosis_code VARCHAR(20) NOT NULL UNIQUE,
+    diagnosis_name VARCHAR(120) NOT NULL,
+    disease_group VARCHAR(60) NOT NULL
+) ENGINE=InnoDB;
+
+-- Junction table: an encounter can have multiple diagnoses, and a diagnosis can
+-- appear in many encounters.
+CREATE TABLE encounter_diagnoses (
+    encounter_id INT NOT NULL,
+    diagnosis_id INT NOT NULL,
+    diagnosis_role VARCHAR(20) NOT NULL DEFAULT 'secondary',
+    PRIMARY KEY (encounter_id, diagnosis_id),
+    CONSTRAINT fk_ed_encounter FOREIGN KEY (encounter_id) REFERENCES encounters(encounter_id),
+    CONSTRAINT fk_ed_diagnosis FOREIGN KEY (diagnosis_id) REFERENCES diagnoses(diagnosis_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE medications (
+    medication_id INT AUTO_INCREMENT PRIMARY KEY,
+    medication_name VARCHAR(100) NOT NULL,
+    medication_class VARCHAR(80) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE prescriptions (
+    prescription_id INT AUTO_INCREMENT PRIMARY KEY,
+    encounter_id INT NOT NULL,
+    medication_id INT NOT NULL,
+    prescribed_date DATE NOT NULL,
+    days_supply SMALLINT UNSIGNED,
+    status VARCHAR(20) NOT NULL,
+    CONSTRAINT fk_rx_encounter FOREIGN KEY (encounter_id) REFERENCES encounters(encounter_id),
+    CONSTRAINT fk_rx_medication FOREIGN KEY (medication_id) REFERENCES medications(medication_id),
+    INDEX idx_rx_date_status (prescribed_date, status)
+) ENGINE=InnoDB;
+
+CREATE TABLE samples (
+    sample_id INT AUTO_INCREMENT PRIMARY KEY,
+    patient_id INT NOT NULL,
+    sample_code VARCHAR(30) NOT NULL UNIQUE,
+    collection_date DATE NOT NULL,
+    assay_type VARCHAR(30) NOT NULL,
+    qc_status VARCHAR(20) NOT NULL,
+    CONSTRAINT fk_sample_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id),
+    INDEX idx_sample_patient_date (patient_id, collection_date)
+) ENGINE=InnoDB;
+
+CREATE TABLE genes (
+    gene_id INT AUTO_INCREMENT PRIMARY KEY,
+    gene_symbol VARCHAR(20) NOT NULL UNIQUE,
+    organism VARCHAR(50) NOT NULL DEFAULT 'Homo sapiens',
+    chromosome VARCHAR(10)
+) ENGINE=InnoDB;
+
+CREATE TABLE variants (
+    variant_id INT AUTO_INCREMENT PRIMARY KEY,
+    gene_id INT NOT NULL,
+    chromosome VARCHAR(10) NOT NULL,
+    genomic_position BIGINT UNSIGNED NOT NULL,
+    reference_allele VARCHAR(20) NOT NULL,
+    alternate_allele VARCHAR(20) NOT NULL,
+    clinical_significance VARCHAR(40),
+    CONSTRAINT fk_variant_gene FOREIGN KEY (gene_id) REFERENCES genes(gene_id),
+    CONSTRAINT uq_variant_locus UNIQUE
+        (chromosome, genomic_position, reference_allele, alternate_allele),
+    INDEX idx_variant_gene (gene_id)
+) ENGINE=InnoDB;
+
+-- Junction table: patients may have multiple variants; a variant may be observed
+-- in multiple synthetic patients.
+CREATE TABLE patient_variant (
+    patient_id INT NOT NULL,
+    variant_id INT NOT NULL,
+    sample_id INT NOT NULL,
+    zygosity VARCHAR(20),
+    interpretation_status VARCHAR(30) NOT NULL,
+    PRIMARY KEY (patient_id, variant_id, sample_id),
+    CONSTRAINT fk_pv_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id),
+    CONSTRAINT fk_pv_variant FOREIGN KEY (variant_id) REFERENCES variants(variant_id),
+    CONSTRAINT fk_pv_sample FOREIGN KEY (sample_id) REFERENCES samples(sample_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE sample_expression (
+    sample_id INT NOT NULL,
+    gene_id INT NOT NULL,
+    normalized_expression DECIMAL(12,4),
+    log2_fold_change DECIMAL(10,4),
+    adjusted_p_value DECIMAL(10,8),
+    PRIMARY KEY (sample_id, gene_id),
+    CONSTRAINT fk_expr_sample FOREIGN KEY (sample_id) REFERENCES samples(sample_id),
+    CONSTRAINT fk_expr_gene FOREIGN KEY (gene_id) REFERENCES genes(gene_id),
+    INDEX idx_expr_gene (gene_id),
+    INDEX idx_expr_pvalue (adjusted_p_value)
+) ENGINE=InnoDB;
+
+-- Synthetic seed records. Codes are invented and do not identify real people.
+INSERT INTO patients (synthetic_code, sex_at_birth, birth_date, enrollment_date) VALUES
+('SYN-P001','Female','1982-04-12','2024-01-01'),
+('SYN-P002','Male','1975-09-23','2024-01-01'),
+('SYN-P003','Female','1990-02-18','2024-02-01'),
+('SYN-P004','Male','1968-11-05','2024-02-01'),
+('SYN-P005','Female','1987-07-30','2024-03-01');
+
+INSERT INTO providers (provider_code, specialty, region) VALUES
+('SYN-PR01','Medical Oncology','South'),
+('SYN-PR02','Clinical Genetics','South'),
+('SYN-PR03','Primary Care','Central');
+
+INSERT INTO encounters
+(patient_id, provider_id, encounter_date, encounter_type, outcome_status, follow_up_date) VALUES
+(1,1,'2024-01-10','Outpatient','Stable','2024-02-10'),
+(1,2,'2024-02-15','Genetics','Review required','2024-03-15'),
+(2,1,'2024-01-20','Outpatient','Improved','2024-02-20'),
+(3,3,'2024-03-01','Primary care','Follow-up needed','2024-04-01'),
+(4,1,'2024-03-12','Outpatient','Stable',NULL),
+(5,2,'2024-04-05','Genetics','Review required','2024-05-05'),
+(2,3,'2024-04-18','Primary care','Improved',NULL);
+
+INSERT INTO diagnoses (diagnosis_code, diagnosis_name, disease_group) VALUES
+('SYN-DX01','Illustrative breast neoplasm','Oncology'),
+('SYN-DX02','Illustrative hereditary cancer risk','Genetic risk'),
+('SYN-DX03','Illustrative metabolic condition','Metabolic'),
+('SYN-DX04','Illustrative respiratory condition','Respiratory');
+
+INSERT INTO encounter_diagnoses (encounter_id, diagnosis_id, diagnosis_role) VALUES
+(1,1,'primary'), (1,2,'secondary'), (2,2,'primary'),
+(3,1,'primary'), (4,3,'primary'), (5,1,'primary'),
+(6,2,'primary'), (7,3,'primary');
+
+INSERT INTO medications (medication_name, medication_class) VALUES
+('Synthetic Drug A','Oncology therapy'),
+('Synthetic Drug B','Supportive care'),
+('Synthetic Drug C','Metabolic therapy');
+
+INSERT INTO prescriptions
+(encounter_id, medication_id, prescribed_date, days_supply, status) VALUES
+(1,1,'2024-01-10',30,'active'),
+(1,2,'2024-01-10',14,'completed'),
+(3,1,'2024-01-20',30,'active'),
+(4,3,'2024-03-01',30,'active'),
+(6,2,'2024-04-05',14,'completed');
+
+INSERT INTO samples (patient_id, sample_code, collection_date, assay_type, qc_status) VALUES
+(1,'SYN-S001','2024-01-05','RNA-seq','PASS'),
+(1,'SYN-S002','2024-02-10','WES','PASS'),
+(2,'SYN-S003','2024-01-15','RNA-seq','PASS'),
+(3,'SYN-S004','2024-02-25','RNA-seq','FAIL'),
+(4,'SYN-S005','2024-03-05','WES','PASS'),
+(5,'SYN-S006','2024-03-28','RNA-seq','PASS');
+
+INSERT INTO genes (gene_symbol, organism, chromosome) VALUES
+('BRCA1','Homo sapiens','17'),
+('TP53','Homo sapiens','17'),
+('EGFR','Homo sapiens','7');
+
+INSERT INTO variants
+(gene_id, chromosome, genomic_position, reference_allele, alternate_allele, clinical_significance) VALUES
+(1,'17',43044295,'A','G','Uncertain significance'),
+(1,'17',43071077,'C','T','Pathogenic'),
+(2,'17',7674220,'G','A','Uncertain significance'),
+(3,'7',55181378,'C','T','Likely pathogenic');
+
+INSERT INTO patient_variant
+(patient_id, variant_id, sample_id, zygosity, interpretation_status) VALUES
+(1,2,2,'Heterozygous','Reviewed'),
+(2,1,3,'Heterozygous','Pending review'),
+(4,3,5,'Heterozygous','Reviewed'),
+(5,4,6,'Heterozygous','Pending review');
+
+INSERT INTO sample_expression
+(sample_id, gene_id, normalized_expression, log2_fold_change, adjusted_p_value) VALUES
+(1,1,12.5000,1.2000,0.01000000),
+(1,2,8.2000,-0.4000,0.12000000),
+(1,3,15.1000,2.1000,0.00100000),
+(3,1,9.1000,0.3000,0.20000000),
+(3,2,11.5000,1.1000,0.02000000),
+(4,1,7.2000,-1.0000,0.03000000),
+(4,3,18.0000,2.5000,0.00400000),
+(6,1,13.2000,0.9000,0.04000000),
+(6,2,6.1000,-0.8000,0.08000000);
+
+-- ---------------------------------------------------------------------------
+-- QUERY LIBRARY
+-- ---------------------------------------------------------------------------
+
+-- Q1. Cohort overview: number of patients and age band.
+SELECT
+    COUNT(*) AS patient_count,
+    ROUND(AVG(TIMESTAMPDIFF(YEAR, birth_date, CURDATE())), 1) AS mean_age_years
+FROM patients;
+
+-- Q2. Patient encounters with provider and diagnoses.
+SELECT p.synthetic_code, e.encounter_date, pr.specialty,
+       d.diagnosis_name, ed.diagnosis_role
+FROM patients p
+JOIN encounters e ON e.patient_id = p.patient_id
+JOIN providers pr ON pr.provider_id = e.provider_id
+LEFT JOIN encounter_diagnoses ed ON ed.encounter_id = e.encounter_id
+LEFT JOIN diagnoses d ON d.diagnosis_id = ed.diagnosis_id
+ORDER BY p.synthetic_code, e.encounter_date;
+
+-- Q3. Disease-group cohort sizes; HAVING filters groups with at least two encounters.
+SELECT d.disease_group, COUNT(DISTINCT e.encounter_id) AS encounter_count,
+       COUNT(DISTINCT e.patient_id) AS patient_count
+FROM diagnoses d
+JOIN encounter_diagnoses ed ON ed.diagnosis_id = d.diagnosis_id
+JOIN encounters e ON e.encounter_id = ed.encounter_id
+GROUP BY d.disease_group
+HAVING COUNT(DISTINCT e.encounter_id) >= 2
+ORDER BY encounter_count DESC;
+
+-- Q4. Medication activity by class.
+SELECT m.medication_class, COUNT(*) AS prescription_count,
+       SUM(CASE WHEN rx.status = 'active' THEN 1 ELSE 0 END) AS active_count
+FROM prescriptions rx
+JOIN medications m ON m.medication_id = rx.medication_id
+GROUP BY m.medication_class
+ORDER BY prescription_count DESC;
+
+-- Q5. Rank patients by number of encounters .
+WITH patient_activity AS (
+    SELECT p.patient_id, p.synthetic_code, COUNT(e.encounter_id) AS encounter_count
+    FROM patients p
+    LEFT JOIN encounters e ON e.patient_id = p.patient_id
+    GROUP BY p.patient_id, p.synthetic_code
+)
+SELECT synthetic_code, encounter_count,
+       DENSE_RANK() OVER (ORDER BY encounter_count DESC) AS activity_rank
+FROM patient_activity
+ORDER BY activity_rank, synthetic_code;
+
+-- Q6. RNA-seq expression summary for QC-passing samples only.
+SELECT g.gene_symbol, COUNT(*) AS sample_measurements,
+       ROUND(AVG(se.normalized_expression), 2) AS mean_expression,
+       ROUND(AVG(se.log2_fold_change), 2) AS mean_log2_fc
+FROM sample_expression se
+JOIN samples s ON s.sample_id = se.sample_id
+JOIN genes g ON g.gene_id = se.gene_id
+WHERE s.assay_type = 'RNA-seq'
+  AND s.qc_status = 'PASS'
+GROUP BY g.gene_symbol
+ORDER BY mean_expression DESC;
+
+-- Q7. Variant + diagnosis cohort view .
+WITH oncology_patients AS (
+    SELECT DISTINCT e.patient_id
+    FROM encounters e
+    JOIN encounter_diagnoses ed ON ed.encounter_id = e.encounter_id
+    JOIN diagnoses d ON d.diagnosis_id = ed.diagnosis_id
+    WHERE d.disease_group = 'Oncology'
+)
+SELECT p.synthetic_code, g.gene_symbol, v.clinical_significance,
+       pv.interpretation_status
+FROM oncology_patients op
+JOIN patients p ON p.patient_id = op.patient_id
+JOIN patient_variant pv ON pv.patient_id = p.patient_id
+JOIN variants v ON v.variant_id = pv.variant_id
+JOIN genes g ON g.gene_id = v.gene_id
+ORDER BY p.synthetic_code, g.gene_symbol;
+
+-- Q8. Follow-up timeliness: date arithmetic and NULL handling.
+SELECT synthetic_code,
+       MAX(encounter_date) AS latest_encounter,
+       MAX(follow_up_date) AS planned_follow_up,
+       CASE
+         WHEN MAX(follow_up_date) IS NULL THEN 'No follow-up recorded'
+         WHEN MAX(follow_up_date) < CURDATE() THEN 'Follow-up date has passed'
+         ELSE 'Follow-up scheduled'
+       END AS follow_up_flag
+FROM patients p
+JOIN encounters e ON e.patient_id = p.patient_id
+GROUP BY p.patient_id, synthetic_code;
+
+-- Q9. Data-quality checks: duplicate synthetic codes .
+SELECT synthetic_code, COUNT(*) AS row_count
+FROM patients
+GROUP BY synthetic_code
+HAVING COUNT(*) > 1;
+
+-- Q10. Missing/invalid data checks .
+SELECT
+  SUM(CASE WHEN sex_at_birth IS NULL OR sex_at_birth = '' THEN 1 ELSE 0 END) AS missing_sex,
+  SUM(CASE WHEN birth_date IS NULL THEN 1 ELSE 0 END) AS missing_birth_date
+FROM patients;
+
+SELECT sample_code, assay_type, qc_status
+FROM samples
+WHERE qc_status IS NULL OR qc_status NOT IN ('PASS','FAIL');
+
+-- Q11. Referential-integrity audit for sample-to-patient variant links.
+SELECT pv.patient_id, pv.sample_id
+FROM patient_variant pv
+LEFT JOIN samples s ON s.sample_id = pv.sample_id
+WHERE s.sample_id IS NULL;
+
+-- Q12. Safe data correction example. 
+SELECT prescription_id, status
+FROM prescriptions
+WHERE prescription_id = 5;
+
+START TRANSACTION;
+UPDATE prescriptions
+SET status = 'active'
+WHERE prescription_id = 5
+  AND status = 'completed';
+SELECT prescription_id, status
+FROM prescriptions
+WHERE prescription_id = 5;
+
+
+START TRANSACTION;
+SELECT * FROM prescriptions
+WHERE prescription_id = -999; -- expected zero rows; illustrative guard
+DELETE FROM prescriptions
+WHERE prescription_id = -999;
+ROLLBACK;
+
+EXPLAIN
+SELECT patient_id, encounter_date
+FROM encounters
+WHERE patient_id = 1
+ORDER BY encounter_date;
